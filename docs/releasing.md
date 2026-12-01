@@ -47,7 +47,7 @@ Windows 用は、Mac の上で作って署名します（`electron-app/scripts/s
 
 ### 用意するもの
 
-- `osslsigncode` と、PKCS 11 方式のエンジン（`sign.js` に書いた場所に入っていること）
+- `osslsigncode` と `libp11`（どちらも `brew install` で入る。`sign.js` は libp11 の provider 方式を先に探し、無ければ旧来のエンジン方式を使う）
 - SimplySign Desktop
 - 証明書の公開部分（`electron-app/certs/certum-code-signing.pem`）
 
