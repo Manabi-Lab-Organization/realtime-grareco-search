@@ -667,46 +667,6 @@ function setupIPC(): void {
     },
   )
 
-  ipcMain.handle('auth:loginWithGoogle', async (_event, credential: unknown): Promise<LoginResult> => {
-    try {
-      if (typeof credential !== 'string' || !credential) {
-        return { ok: false, error: 'no_credential', message: 'Google 認証情報がありません' }
-      }
-      const res = await apiFetch('/api/auth/google-with-token', {
-        auth: false,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ credential, ...loginClientInfo(), ...reloginInfo() }),
-        timeoutMs: 15000,
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        return {
-          ok: false,
-          error: data?.error ?? `http_${res.status}`,
-          message: data?.message ?? data?.error ?? 'Google ログインに失敗しました',
-        }
-      }
-      return completeLogin(data?.token, data?.user)
-    } catch (err) {
-      return {
-        ok: false,
-        error: 'network_error',
-        message: err instanceof Error ? err.message : 'ネットワークエラー',
-      }
-    }
-  })
-
-  ipcMain.handle('auth:getGoogleClientId', async (): Promise<{ clientId: string } | null> => {
-    try {
-      const res = await apiFetch('/api/auth/google/client-id', { auth: false })
-      if (!res.ok) return null
-      return await res.json()
-    } catch {
-      return null
-    }
-  })
-
   ipcMain.handle('auth:loginViaWebWindow', async (): Promise<LoginResult> => {
     const baseURL = getApiBaseURL()
     if (!baseURL) return { ok: false, error: 'no_server', message: 'サーバー URL が未設定です' }

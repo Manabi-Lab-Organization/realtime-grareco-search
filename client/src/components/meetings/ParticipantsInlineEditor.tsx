@@ -42,9 +42,16 @@ export function ParticipantsInlineEditor({ participants, meetingId }: Props) {
       });
       return res.json();
     },
-    onSuccess: () => {
+    onSuccess: (saved: unknown) => {
+      if (Array.isArray(saved)) {
+        const next = saved as Participant[];
+        setDraft(next);
+        queryClient.setQueryData(['/api/meetings', meetingId], (old: unknown) =>
+          old && typeof old === 'object' ? { ...(old as Record<string, unknown>), participants: next } : old,
+        );
+      }
       setDirty(false);
-      queryClient.invalidateQueries({ queryKey: ['/api/meetings', meetingId, 'participants'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/meetings', meetingId] });
     },
   });
 

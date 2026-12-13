@@ -182,14 +182,6 @@ const api = {
     | { ok: true; user: { id: number; email: string; displayName: string | null; inviteVerified: boolean; role: string } }
     | { ok: false; error: string; message: string }
   > => ipcRenderer.invoke('auth:loginWithEmail', email, password),
-  loginWithGoogle: (
-    credential: string
-  ): Promise<
-    | { ok: true; user: { id: number; email: string; displayName: string | null; inviteVerified: boolean; role: string } }
-    | { ok: false; error: string; message: string }
-  > => ipcRenderer.invoke('auth:loginWithGoogle', credential),
-  getGoogleClientId: (): Promise<{ clientId: string } | null> =>
-    ipcRenderer.invoke('auth:getGoogleClientId'),
   loginViaWebWindow: (): Promise<
     | { ok: true; user: { id: number; email: string; displayName: string | null; inviteVerified: boolean; role: string } }
     | { ok: false; error: string; message: string }

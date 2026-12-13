@@ -90,9 +90,12 @@ export function markWeekdayMismatches(
   text: string,
   base: Date,
   mode: MarkMode = 'note',
-): { text: string; mismatches: WeekdayMismatch[] } {
-  if (!text) return { text, mismatches: [] };
+  opts: { source?: string } = {},
+): { text: string; mismatches: WeekdayMismatch[]; skipped: string[] } {
+  if (!text) return { text, mismatches: [], skipped: [] };
   const mismatches: WeekdayMismatch[] = [];
+  const skipped: string[] = [];
+  let sourceDates: SourceDates | null = null;
   let out = text;
   for (const re of PATTERNS) {
     out = out.replace(re, (...args: unknown[]) => {
@@ -107,11 +110,59 @@ export function markWeekdayMismatches(
       if (!yStr && !isNearBase(y, m, d, base) && matchesAnyNearbyYear(m, d, wd, base)) return whole;
       const correct = weekdayOf(y, m, d);
       if (!correct || correct === wd) return whole;
+      if (!yStr && opts.source) {
+        sourceDates ??= readSourceDates(opts.source, base);
+        if (copiedFromOtherYear(sourceDates, m, d, wd)) {
+          skipped.push(whole);
+          return whole;
+        }
+      }
       mismatches.push({ text: whole, correctWeekday: correct });
       return whole + noteFor(correct, mode, weekdayCandidates(y, m, d, wd));
     });
   }
-  return { text: out, mismatches };
+  return { text: out, mismatches, skipped };
+}
+
+/** 元の文章に書かれている日付。written は「月日＋曜日」ごとの、添えてあった年。otherYears は基準日と違う、明記された年 */
+export interface SourceDates {
+  written: Map<string, Set<number>>;
+  otherYears: number[];
+}
+
+// 「2025年」「2025/3/5」「2025-03-05」の形だけを年とみなす（4 桁の数字だけでは年としない）
+const YEAR_IN_SOURCE = /(?<![0-9A-Za-z])((?:19|20)\d{2})\s*(?:年|[/／.\-]\s*\d{1,2}\s*[/／.\-]\s*\d{1,2}(?!\d))/g;
+
+const dateKey = (m: number, d: number, wd: string) => `${m}-${d}-${wd}`;
+
+export function readSourceDates(source: string, base: Date): SourceDates {
+  const baseYear = jstYmd(base).y;
+  const written = new Map<string, Set<number>>();
+  for (const re of PATTERNS) {
+    for (const hit of source.matchAll(re)) {
+      const key = dateKey(Number(hit[2]), Number(hit[3]), hit[5]);
+      const years = written.get(key) ?? new Set<number>();
+      if (hit[1]) years.add(Number(hit[1]));
+      written.set(key, years);
+    }
+  }
+  const otherYears = new Set<number>();
+  for (const hit of source.matchAll(YEAR_IN_SOURCE)) {
+    const y = Number(hit[1]);
+    if (y !== baseYear) otherYears.add(y);
+  }
+  return { written, otherYears: [...otherYears] };
+}
+
+/**
+ * 年の無い「月日＋曜日」が元の文章にそのまま書かれていて、元の文章の年（基準日と違う年）の暦では曜日が合っているか。
+ * 元の文章に年が書いてあるだけでは通さない（同じ月日＋曜日が元の文章に無ければ、印を付ける）
+ */
+function copiedFromOtherYear(dates: SourceDates, m: number, d: number, wd: string): boolean {
+  const attached = dates.written.get(dateKey(m, d, wd));
+  if (!attached) return false;
+  const years = attached.size > 0 ? [...attached] : dates.otherYears;
+  return years.some((y) => weekdayOf(y, m, d) === wd);
 }
 
 function isNearBase(y: number, m: number, d: number, base: Date): boolean {
@@ -183,7 +234,12 @@ export function dateContextBlock(base: Date, daysBefore = 7, daysAfter = 62): st
 }
 
 /** 食い違いをログに残す（どれだけ AI が曜日を誤っているかを後から数えられるように） */
-export function logWeekdayMismatches(where: string, mismatches: WeekdayMismatch[], meetingId?: number): void {
+export function logWeekdayMismatches(where: string, mismatches: WeekdayMismatch[], meetingId?: number, skipped: string[] = []): void {
+  if (skipped.length > 0) {
+    console.log(
+      `[weekday-mismatch] ${where}${meetingId ? ` meeting=${meetingId}` : ''} 別の年の文章の日付とみて印なし ${skipped.length}件: ${skipped.slice(0, 5).join(' / ')}`,
+    );
+  }
   if (mismatches.length === 0) return;
   console.log(
     `[weekday-mismatch] ${where}${meetingId ? ` meeting=${meetingId}` : ''} ${mismatches.length}件: ${mismatches
