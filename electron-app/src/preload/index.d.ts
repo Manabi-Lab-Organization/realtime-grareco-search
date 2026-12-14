@@ -172,13 +172,6 @@ export interface ElectronAPI {
     | { ok: true; user: { id: number; email: string; displayName: string | null; inviteVerified: boolean; role: string } }
     | { ok: false; error: string; message: string }
   >
-  loginWithGoogle(
-    credential: string
-  ): Promise<
-    | { ok: true; user: { id: number; email: string; displayName: string | null; inviteVerified: boolean; role: string } }
-    | { ok: false; error: string; message: string }
-  >
-  getGoogleClientId(): Promise<{ clientId: string } | null>
   loginViaWebWindow(): Promise<
     | { ok: true; user: { id: number; email: string; displayName: string | null; inviteVerified: boolean; role: string } }
     | { ok: false; error: string; message: string }

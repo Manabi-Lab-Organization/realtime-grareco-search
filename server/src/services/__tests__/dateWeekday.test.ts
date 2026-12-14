@@ -136,7 +136,8 @@ describe('サマリー・議事録を作る AI に開催日と暦を渡してい
     // 「AI分析 → 議事録」・アシスタントの「議事録を生成して」は analyzeTranscript を通る（会議終了時の議事録とは別経路）
     const analyze = src.slice(src.indexOf('export async function analyzeTranscript'), src.indexOf('// ─── Summary', src.indexOf('export async function analyzeTranscript')) > 0 ? src.indexOf('// ─── Summary', src.indexOf('export async function analyzeTranscript')) : undefined);
     expect(analyze).toContain('let fullText = `${dateContextBlock(baseDate)}\\n\\n`;');
-    expect(analyze).toContain("markWeekdayMismatches(response.text || '分析結果を取得できませんでした。', baseDate)");
+    expect(analyze).toContain("markWeekdayMismatches(response.text || '分析結果を取得できませんでした。', baseDate, 'note', {");
+    expect(analyze).toContain('source: options?.additionalContext');
   });
 });
 
@@ -154,5 +155,48 @@ describe('weekdayCandidates：書かれた曜日に当たる前後の日を添�
     expect(weekdayCandidates(2026, 11, 23, '月')).toBe('');
     expect(weekdayCandidates(2026, 2, 30, '土')).toBe('');
     expect(weekdayCandidates(2026, 11, 23, '曜')).toBe('');
+  });
+});
+
+describe('別の年の文章を貼ったとき：元の文章から写された日付には印を付けない', () => {
+  const base = new Date('2026-11-23T03:00:00Z');
+
+  it('元の文章が別の年を明記し、その年の暦で合っている月日＋曜日は通す', () => {
+    const source = '2025年度 定例会の記録\n次回は11月20日（木）に開きます。';
+    const r = markWeekdayMismatches('次回は11月20日（木）です。', base, 'note', { source });
+    expect(r.text).toBe('次回は11月20日（木）です。');
+    expect(r.mismatches).toHaveLength(0);
+    expect(r.skipped).toEqual(['11月20日（木）']);
+  });
+
+  it('元の文章でその日付に年が添えてあれば、その年で確かめる', () => {
+    const source = '2025年11月20日（木）に実施。';
+    const r = markWeekdayMismatches('11月20日（木）に実施した。', base, 'note', { source });
+    expect(r.mismatches).toHaveLength(0);
+    expect(r.skipped).toHaveLength(1);
+  });
+
+  it('元の文章を渡さなければ、今までどおり印を付ける', () => {
+    const r = markWeekdayMismatches('次回は11月20日（木）です。', base);
+    expect(r.mismatches).toHaveLength(1);
+    expect(r.skipped).toHaveLength(0);
+  });
+
+  it('元の文章に年があっても、同じ月日＋曜日が書かれていなければ印を付ける', () => {
+    const source = '2025年度 定例会の記録\n次回は11月下旬に開きます。';
+    const r = markWeekdayMismatches('次回は11月20日（木）です。', base, 'note', { source });
+    expect(r.mismatches).toHaveLength(1);
+  });
+
+  it('元の文章に同じ月日＋曜日があっても、別の年が書かれていなければ印を付ける', () => {
+    const source = '次回は11月20日（木）に開きます。参加は 2000 名の見込み。';
+    const r = markWeekdayMismatches('次回は11月20日（木）です。', base, 'note', { source });
+    expect(r.mismatches).toHaveLength(1);
+  });
+
+  it('元の文章の年の暦でも合わない曜日には印を付ける', () => {
+    const source = '2025年度の記録\n11月20日（水）に開催。';
+    const r = markWeekdayMismatches('11月20日（水）に開催。', base, 'note', { source });
+    expect(r.mismatches).toHaveLength(1);
   });
 });

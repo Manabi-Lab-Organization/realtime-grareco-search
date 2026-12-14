@@ -1,5 +1,5 @@
 
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { LegalLinks } from './LegalLinks'
 
 interface GoogleUser {
@@ -18,43 +18,11 @@ interface Props {
   onChangeServer?: () => void
 }
 
-declare global {
-  interface Window {
-    google?: {
-      accounts?: {
-        id?: {
-          initialize: (config: {
-            client_id: string
-            callback: (response: { credential: string }) => void
-          }) => void
-          renderButton: (
-            parent: HTMLElement,
-            options: {
-              theme?: 'outline' | 'filled_blue' | 'filled_black'
-              size?: 'large' | 'medium' | 'small'
-              text?: 'signin_with' | 'signup_with' | 'continue_with' | 'signin'
-              shape?: 'rectangular' | 'pill' | 'circle' | 'square'
-              logo_alignment?: 'left' | 'center'
-              width?: number
-            },
-          ) => void
-          prompt: () => void
-        }
-      }
-    }
-  }
-}
-
-const GIS_SRC = 'https://accounts.google.com/gsi/client'
-
 export default function LoginScreen({ serverURL, onLoggedIn, notice, onCancel, onChangeServer }: Props) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [googleClientId, setGoogleClientId] = useState<string | null>(null)
-  const [googleError, setGoogleError] = useState<string | null>(null)
-  const googleBtnRef = useRef<HTMLDivElement>(null)
 
   const handleLoginViaWebWindow = async () => {
     setSubmitting(true)
@@ -72,89 +40,6 @@ export default function LoginScreen({ serverURL, onLoggedIn, notice, onCancel, o
       setSubmitting(false)
     }
   }
-
-  useEffect(() => {
-    let mounted = true
-    ;(async () => {
-      try {
-        const res = await window.electronAPI.getGoogleClientId()
-        if (!mounted) return
-        if (!res?.clientId) {
-          setGoogleError('サーバから Google Client ID を取得できませんでした')
-          return
-        }
-        setGoogleClientId(res.clientId)
-      } catch (err) {
-        setGoogleError(err instanceof Error ? err.message : '通信エラー')
-      }
-    })()
-    return () => {
-      mounted = false
-    }
-  }, [serverURL])
-
-  useEffect(() => {
-    if (!googleClientId) return
-
-    const renderButton = () => {
-      if (!window.google?.accounts?.id || !googleBtnRef.current) return
-      try {
-        window.google.accounts.id.initialize({
-          client_id: googleClientId,
-          callback: async (response) => {
-            if (!response?.credential) {
-              setGoogleError('Google から credential を取得できませんでした')
-              return
-            }
-            setSubmitting(true)
-            setError(null)
-            try {
-              const result = await window.electronAPI.loginWithGoogle(response.credential)
-              if (result.ok) {
-                onLoggedIn(result.user)
-              } else {
-                setError(result.message || 'Google ログインに失敗しました')
-              }
-            } catch (err) {
-              setError(err instanceof Error ? err.message : '通信エラー')
-            } finally {
-              setSubmitting(false)
-            }
-          },
-        })
-        window.google.accounts.id.renderButton(googleBtnRef.current, {
-          theme: 'outline',
-          size: 'large',
-          text: 'signin_with',
-          shape: 'rectangular',
-          width: 320,
-        })
-      } catch (err) {
-        setGoogleError(
-          'Google ログインの初期化に失敗しました。Google Cloud Console の Authorized Origins にこの URL の追加が必要かもしれません。',
-        )
-        console.error('[LoginScreen] GIS init failed:', err)
-      }
-    }
-
-    if (window.google?.accounts?.id) {
-      renderButton()
-      return
-    }
-
-    const existing = document.querySelector(`script[src="${GIS_SRC}"]`)
-    if (existing) {
-      existing.addEventListener('load', renderButton, { once: true })
-      return
-    }
-    const script = document.createElement('script')
-    script.src = GIS_SRC
-    script.async = true
-    script.defer = true
-    script.onload = renderButton
-    script.onerror = () => setGoogleError('Google ログインライブラリの読み込みに失敗しました')
-    document.head.appendChild(script)
-  }, [googleClientId, serverURL, onLoggedIn])
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -240,21 +125,6 @@ export default function LoginScreen({ serverURL, onLoggedIn, notice, onCancel, o
           <span className="text-[10px] text-gray-400">またはアプリ内で直接</span>
           <div className="flex-1 h-px bg-gray-200" />
         </div>
-
-        <details className="text-xs">
-          <summary className="cursor-pointer text-gray-500 hover:text-gray-700 select-none">
-            アプリ内 Google ボタン (一部の環境で動作)
-          </summary>
-          <div className="mt-2 space-y-1.5">
-            <div ref={googleBtnRef} className="flex justify-center" />
-            {!googleClientId && !googleError && (
-              <p className="text-[10px] text-center text-gray-400">Google ログインを準備中…</p>
-            )}
-            {googleError && (
-              <p className="text-[10px] text-center text-red-600">{googleError}</p>
-            )}
-          </div>
-        </details>
 
         <form onSubmit={onSubmit} className="space-y-3">
           <div>

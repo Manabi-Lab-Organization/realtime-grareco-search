@@ -585,8 +585,10 @@ export async function analyzeTranscript(
     const response = await ai.models.generateContent(request as any);
 
     // 日付と曜日が食い違う箇所に「要確認」の印を付ける（書き換えない）
-    const checked = markWeekdayMismatches(response.text || '分析結果を取得できませんでした。', baseDate);
-    logWeekdayMismatches(`analysis:${analysisType}`, checked.mismatches);
+    const checked = markWeekdayMismatches(response.text || '分析結果を取得できませんでした。', baseDate, 'note', {
+      source: options?.additionalContext ? `${transcriptText}\n${options.additionalContext}` : transcriptText,
+    });
+    logWeekdayMismatches(`analysis:${analysisType}`, checked.mismatches, undefined, checked.skipped);
     return checked.text;
   } catch (error: any) {
     console.error('Analysis error:', error);
