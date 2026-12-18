@@ -1,30 +1,45 @@
 
-export const DEFAULT_GRARECO_MODEL = 'gemini-3.1-flash-image';
+export const DEFAULT_GRARECO_MODEL = 'gemini-nano-banana-3';
+export const LEGACY_GRARECO_MODEL = 'gemini-3.1-flash-image';
 
-export const GEMINI_IMAGE_COST_USD = 0.067;
+export function grarecoImageModel(env: Record<string, string | undefined> = process.env): string {
+  return env.GRARECO_IMAGE_MODEL?.trim() || DEFAULT_GRARECO_MODEL;
+}
+
+const GEMINI_IMAGE_RATES: Record<string, { input: number; text: number; image: number }> = {
+  [LEGACY_GRARECO_MODEL]: { input: 0.5, text: 3, image: 60 },
+  [DEFAULT_GRARECO_MODEL]: { input: 1.5, text: 7.5, image: 30 },
+};
+
+function ratesFor(model: string) {
+  return GEMINI_IMAGE_RATES[model] ?? GEMINI_IMAGE_RATES[DEFAULT_GRARECO_MODEL];
+}
 
 const GEMINI_IMAGE_TOKENS_1K = 1_120;
-const GEMINI_RATE_INPUT_PER_M = 0.5;
-const GEMINI_RATE_TEXT_OUTPUT_PER_M = 3;
-const GEMINI_RATE_IMAGE_OUTPUT_PER_M = 60;
 
-export function geminiImageCostUsd(usage?: {
-  promptTokenCount?: number;
-  candidatesTokenCount?: number;
-  imageTokenCount?: number;
-}): number | undefined {
+export const GEMINI_IMAGE_COST_USD = 0.0336;
+
+export function grarecoThinkingConfig(model: string): { thinkingConfig?: { thinkingLevel: 'MINIMAL' } } {
+  return model.includes('nano-banana') ? { thinkingConfig: { thinkingLevel: 'MINIMAL' } } : {};
+}
+
+export function geminiImageCostUsd(
+  usage?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+    imageTokenCount?: number;
+    thoughtsTokenCount?: number;
+  },
+  model: string = DEFAULT_GRARECO_MODEL,
+): number | undefined {
   if (!usage) return undefined;
   const input = usage.promptTokenCount ?? 0;
   const output = usage.candidatesTokenCount ?? 0;
   if (!input && !output) return undefined;
   const imageTokens = usage.imageTokenCount ?? Math.min(output, GEMINI_IMAGE_TOKENS_1K);
-  const textTokens = Math.max(0, output - imageTokens);
-  return (
-    (imageTokens * GEMINI_RATE_IMAGE_OUTPUT_PER_M +
-      textTokens * GEMINI_RATE_TEXT_OUTPUT_PER_M +
-      input * GEMINI_RATE_INPUT_PER_M) /
-    1_000_000
-  );
+  const textTokens = Math.max(0, output - imageTokens) + (usage.thoughtsTokenCount ?? 0);
+  const rate = ratesFor(model);
+  return (imageTokens * rate.image + textTokens * rate.text + input * rate.input) / 1_000_000;
 }
 
 export function readImageTokenCount(usageMetadata: unknown): number | undefined {
