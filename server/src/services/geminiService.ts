@@ -10,7 +10,8 @@ import {
   type GrarecoReferenceImage,
 } from './grareco/grarecoPrompt.js';
 import {
-  DEFAULT_GRARECO_MODEL,
+  grarecoImageModel,
+  grarecoThinkingConfig,
   GEMINI_IMAGE_COST_USD,
   buildAttemptLadder,
   decideAspectRatio,
@@ -67,7 +68,7 @@ const ai = createGenAI({
 }
 
 const MODEL_FLASH = 'gemini-3-flash-preview';
-const MODEL_IMAGE = DEFAULT_GRARECO_MODEL;
+const MODEL_IMAGE = grarecoImageModel();
 
 export const PARTICIPANT_LIST_MAX_OUTPUT_TOKENS = 12000;
 
@@ -1523,6 +1524,7 @@ async function generateGrarecoGemini(model: string, inputData: string): Promise<
           },
           automaticFunctionCalling: { disable: true },
           ...(attemptConfig.aspectRatio ? { imageConfig: { aspectRatio: attemptConfig.aspectRatio } } : {}),
+          ...grarecoThinkingConfig(model),
         } as any,
       });
 
@@ -1548,7 +1550,8 @@ async function generateGrarecoGemini(model: string, inputData: string): Promise<
           promptTokenCount: usageMetadata?.promptTokenCount,
           candidatesTokenCount: usageMetadata?.candidatesTokenCount,
           imageTokenCount: readImageTokenCount(usageMetadata),
-        }) ?? GEMINI_IMAGE_COST_USD;
+          thoughtsTokenCount: usageMetadata?.thoughtsTokenCount,
+        }, model) ?? GEMINI_IMAGE_COST_USD;
       console.log(
         `[Grareco] 生成成功: model=${model}, refImages=${currentRefImages.length}, aspectRatio=${attemptConfig.aspectRatio ?? '指定なし'}, 寸法=${dimensions ?? '不明'}, attempt=${i + 1}, costUsd=${costUsd.toFixed(4)}`
       );
@@ -1602,6 +1605,7 @@ export async function reviseGraphicRecording(
           },
         },
         automaticFunctionCalling: { disable: true },
+        ...grarecoThinkingConfig(model),
       } as any,
     });
 
@@ -1613,10 +1617,17 @@ export async function reviseGraphicRecording(
     }
 
     const mimeType = imagePart.inlineData.mimeType || 'image/png';
+    const reviseUsage = (response as any).usageMetadata;
     return {
       imageUrl: `data:${mimeType};base64,${imagePart.inlineData.data}`,
       modelUsed: model,
-      costUsd: GEMINI_IMAGE_COST_USD,
+      costUsd:
+        geminiImageCostUsd({
+          promptTokenCount: reviseUsage?.promptTokenCount,
+          candidatesTokenCount: reviseUsage?.candidatesTokenCount,
+          imageTokenCount: readImageTokenCount(reviseUsage),
+          thoughtsTokenCount: reviseUsage?.thoughtsTokenCount,
+        }, model) ?? GEMINI_IMAGE_COST_USD,
     };
   } catch (error) {
     console.error('Graphic recording revision error:', error);

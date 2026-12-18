@@ -57,12 +57,23 @@ describe('料金の見積もり', () => {
   });
 
   it('geminiImageCostUsd は画像とテキストの出力を分けて金額を求める', () => {
-    const cost = geminiImageCostUsd({ promptTokenCount: 2000, candidatesTokenCount: 2000, imageTokenCount: 1120 });
+    const cost = geminiImageCostUsd({ promptTokenCount: 2000, candidatesTokenCount: 2000, imageTokenCount: 1120 }, 'gemini-3.1-flash-image');
     expect(cost).toBeCloseTo(0.0708, 3);
   });
 
+  it('geminiImageCostUsd は既定のモデルの単価で思考のトークンも数える', () => {
+    const usage = { promptTokenCount: 1400, candidatesTokenCount: 1120, imageTokenCount: 1120 };
+    expect(geminiImageCostUsd(usage)).toBeCloseTo(0.0357, 4);
+    expect(geminiImageCostUsd({ ...usage, thoughtsTokenCount: 1000 })).toBeCloseTo(0.0432, 4);
+  });
+
+  it('単価表に無いモデル名は既定のモデルの単価で数える', () => {
+    const usage = { promptTokenCount: 1400, candidatesTokenCount: 1120, imageTokenCount: 1120, thoughtsTokenCount: 1000 };
+    expect(geminiImageCostUsd(usage, 'some-other-model')).toBe(geminiImageCostUsd(usage));
+  });
+
   it('出力をすべて画像として数えた場合より小さくなる', () => {
-    const correct = geminiImageCostUsd({ promptTokenCount: 2000, candidatesTokenCount: 2000, imageTokenCount: 1120 })!;
+    const correct = geminiImageCostUsd({ promptTokenCount: 2000, candidatesTokenCount: 2000, imageTokenCount: 1120 }, 'gemini-3.1-flash-image')!;
     const wrong = (2000 * 60) / 1_000_000;
     expect(correct).toBeLessThan(wrong);
   });

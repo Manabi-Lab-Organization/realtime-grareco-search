@@ -9,6 +9,8 @@ import {
 import {
   DEFAULT_GRARECO_MODEL,
   GEMINI_IMAGE_COST_USD,
+  grarecoImageModel,
+  grarecoThinkingConfig,
   buildAttemptLadder,
   decideAspectRatio,
   readImageDimensions,
@@ -156,8 +158,21 @@ function check(label: string, cond: boolean, detail?: string) {
 }
 
 {
-  check('既定のモデル名', DEFAULT_GRARECO_MODEL === 'gemini-3.1-flash-image');
-  check('1 枚あたりの料金の既定値', GEMINI_IMAGE_COST_USD === 0.067);
+  check('既定のモデル名', DEFAULT_GRARECO_MODEL === 'gemini-nano-banana-3');
+  check('1 枚あたりの料金の目安は画像の出力ぶん', GEMINI_IMAGE_COST_USD === 0.0336);
+  check('環境変数が無ければ既定のモデルを使う', grarecoImageModel({}) === DEFAULT_GRARECO_MODEL);
+  check('環境変数が空白だけなら既定のモデルを使う', grarecoImageModel({ GRARECO_IMAGE_MODEL: '  ' }) === DEFAULT_GRARECO_MODEL);
+  check('環境変数でモデルを差し替えられる', grarecoImageModel({ GRARECO_IMAGE_MODEL: ' gemini-3.1-flash-image ' }) === 'gemini-3.1-flash-image');
+  check('Nano Banana 系には思考を最小に指定する', grarecoThinkingConfig('gemini-nano-banana-3').thinkingConfig?.thinkingLevel === 'MINIMAL');
+  check('前のモデルには思考の指定を付けない', grarecoThinkingConfig('gemini-3.1-flash-image').thinkingConfig === undefined);
+
+  for (const [label, input] of [['参加者なし', 'テスト'], ['参加者あり', '【参加者情報】\n- 名前: 山田']] as const) {
+    const p = buildGrarecoPrompt(input, 0);
+    check(`指示文で入力に無い文の書き足しを禁じる（${label}）`, p.includes('入力データに無い説明・感想・評価・提案・掛け声・呼びかけを新しく作って書かないこと'));
+    check(`フキダシは入力にある言葉を書くときに限る（${label}）`, p.includes('中に書ける言葉が入力データに見当たらなければ、フキダシは付けずに人物の絵だけを描いてください'));
+    check(`用語の説明は入力にあるときだけ（${label}）`, p.includes('その説明が入力データに書かれている場合だけ'));
+    check(`書き足しを促す言い方が残っていない（${label}）`, !p.includes('補足説明やコメントをさせる') && !p.includes('補足をフキダシで追加'));
+  }
 }
 
 {
