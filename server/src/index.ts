@@ -15,6 +15,7 @@ import { closeAllSessions } from './services/elevenLabsService.js';
 import { startAuditExportScheduler, stopAuditExportScheduler } from './services/audit/auditExport.js';
 import { isAwaitingFirstAdmin } from './services/authService.js';
 import { issueInitialSetupCode } from './services/initialSetupCode.js';
+import { flushAllAudioInputStats } from './services/audioInputStats.js';
 
 const app = createApp();
 const httpServer = createServer(app);
@@ -35,6 +36,7 @@ ensureSilenceDetectorStarted();
 startOrphanSweeper();
 
 function shutdownElevenLabs(signal: string): void {
+  flushAllAudioInputStats();
   stopOrphanSweeper();
   closeAllSessions(signal);
 }

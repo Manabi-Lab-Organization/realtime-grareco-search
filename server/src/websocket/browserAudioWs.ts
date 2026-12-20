@@ -6,6 +6,7 @@ import { URL } from 'url';
 import { randomUUID } from 'node:crypto';
 import { getActiveRecording } from './meetingRegistry.js';
 import { markAudioReceived } from '../services/audioWatchdog.js';
+import { recordAudioInput } from '../services/audioInputStats.js';
 
 interface AudioTokenEntry {
   meetingId: number;
@@ -87,6 +88,7 @@ export function setupBrowserAudioWebSocket(httpServer: HTTPServer): void {
       }
 
       recording.elevenlabs.sendAudio(buf);
+      recordAudioInput(meetingId, buf, 'browser_ws');
       audioChunkCount++;
       markAudioReceived(meetingId);
     });

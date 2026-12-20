@@ -37,6 +37,7 @@ import { processFinalTranscript as autoGrarecoOnTranscript, cleanupAutoGrareco }
 import { setPartialTranscript, clearPartialTranscript } from './transcriptCache.js';
 import { parseNgKeywords, filterNgTranscripts, isNgContent } from '../services/ngKeywordFilterService.js';
 import { bindAuditContext } from '../services/audit/requestContext.js';
+import { recordAudioInput } from '../services/audioInputStats.js';
 
 interface NativeWsSession {
   userId: number;
@@ -787,6 +788,7 @@ export function setupNativeWebSocket(httpServer: HTTPServer): void {
 
         if (session.elevenlabs && session.meetingId) {
           session.elevenlabs.sendAudio(buf);
+          recordAudioInput(session.meetingId, buf, 'native_ws');
           markAudioReceived(session.meetingId);
         }
         return;

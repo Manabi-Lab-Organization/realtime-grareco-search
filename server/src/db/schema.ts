@@ -1,4 +1,4 @@
-import { pgTable, serial, varchar, text, timestamp, integer, boolean, jsonb, uniqueIndex, bigint, bigserial, inet, index, date } from 'drizzle-orm/pg-core';
+import { pgTable, serial, varchar, text, timestamp, integer, boolean, jsonb, uniqueIndex, bigint, bigserial, inet, index, date, real } from 'drizzle-orm/pg-core';
 import { customType } from 'drizzle-orm/pg-core';
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({
@@ -140,6 +140,20 @@ export const meetingObservations = pgTable('meeting_observations', {
   sourceType: varchar('source_type', { length: 20 }).notNull().default('camera'),
   viewCount: integer('view_count').notNull().default(1),
   linkedImageId: integer('linked_image_id').references(() => meetingImages.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const meetingAudioStats = pgTable('meeting_audio_stats', {
+  id: serial('id').primaryKey(),
+  meetingId: integer('meeting_id').references(() => meetings.id, { onDelete: 'cascade' }).notNull(),
+  channel: varchar('channel', { length: 20 }).notNull(),
+  windowStartedAt: timestamp('window_started_at').notNull(),
+  audioSeconds: integer('audio_seconds').notNull(),
+  rmsDb: real('rms_db').notNull(),
+  speechRmsDb: real('speech_rms_db'),
+  peakDb: real('peak_db').notNull(),
+  clipRatio: real('clip_ratio').notNull().default(0),
+  quietRatio: real('quiet_ratio').notNull().default(0),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
