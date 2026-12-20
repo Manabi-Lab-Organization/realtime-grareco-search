@@ -60,10 +60,11 @@ router.get('/users', async (_req, res, next) => {
         u.invite_verified AS "inviteVerified",
         u.invite_verified_at AS "inviteVerifiedAt",
         u.created_at AS "createdAt",
-        COALESCE(m.meeting_count, 0)::int AS "meetingCount"
+        COALESCE(m.meeting_count, 0)::int AS "meetingCount",
+        m.last_meeting_at AS "lastMeetingAt"
       FROM users u
       LEFT JOIN (
-        SELECT user_id, COUNT(*) AS meeting_count
+        SELECT user_id, COUNT(*) AS meeting_count, MAX(started_at) AS last_meeting_at
         FROM meetings
         GROUP BY user_id
       ) m ON m.user_id = u.id
