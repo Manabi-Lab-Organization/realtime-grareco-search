@@ -620,6 +620,25 @@ export async function ensureTables(): Promise<void> {
         "exported_at" timestamptz NOT NULL DEFAULT now()
       );
     `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS "meeting_audio_stats" (
+        "id" serial PRIMARY KEY,
+        "meeting_id" integer NOT NULL REFERENCES "meetings"("id") ON DELETE CASCADE,
+        "channel" varchar(20) NOT NULL,
+        "window_started_at" timestamp NOT NULL,
+        "audio_seconds" integer NOT NULL,
+        "rms_db" real NOT NULL,
+        "speech_rms_db" real,
+        "peak_db" real NOT NULL,
+        "clip_ratio" real NOT NULL DEFAULT 0,
+        "quiet_ratio" real NOT NULL DEFAULT 0,
+        "created_at" timestamp DEFAULT now() NOT NULL
+      );
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS "meeting_audio_stats_meeting_idx"
+      ON "meeting_audio_stats"("meeting_id", "window_started_at");
+    `);
     console.log('[DB] データベースの表と列を確かめました。');
   } catch (err) {
     console.error('[DB] テーブル作成エラー:', err);

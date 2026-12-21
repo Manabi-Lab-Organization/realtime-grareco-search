@@ -28,6 +28,7 @@ import { applySocketAuth } from '../middleware/socketAuth.js';
 import { setPartialTranscript, clearPartialTranscript, getPartialTranscript } from './transcriptCache.js';
 import { parseNgKeywords, filterNgTranscripts } from '../services/ngKeywordFilterService.js';
 import { allowedBrowserOrigins, normalizeOrigin } from '../config/allowedOrigins.js';
+import { recordAudioInput } from '../services/audioInputStats.js';
 export { getPartialTranscript };
 
 interface ActiveSession {
@@ -865,6 +866,7 @@ export function setupSocketIO(httpServer: HTTPServer): SocketIOServer {
 
       const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data);
       session.elevenlabs.sendAudio(buffer);
+      recordAudioInput(session.meetingId, buffer, 'socket_io');
       resetWatchdog(socket.id);
       markAudioReceived(session.meetingId);
     });
@@ -875,6 +877,7 @@ export function setupSocketIO(httpServer: HTTPServer): SocketIOServer {
 
       const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data);
       session.elevenlabs.sendAudio(buffer);
+      recordAudioInput(session.meetingId, buffer, 'socket_io');
       resetWatchdog(socket.id);
       markAudioReceived(session.meetingId);
     });
