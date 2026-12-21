@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'wouter';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Loader2, Plus, Copy, Trash2, Pause, Play, Eye, EyeOff, Pencil, KeyRound, Link2, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Loader2, Plus, Copy, Trash2, Pause, Play, Eye, EyeOff, Pencil, KeyRound, Link2, ShieldCheck, Search, ArrowUp, ArrowDown, ArrowUpDown } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
@@ -21,6 +21,17 @@ import { useAuth } from '../hooks/useAuth';
 import { useServerFeatures } from '../hooks/useServerFeatures';
 import { api, type Announcement, type AnnouncementSegment } from '../lib/api';
 import { AnnouncementsBell } from '../components/announcements/AnnouncementsBell';
+import {
+  DEFAULT_USER_SORT,
+  USER_VIEWS,
+  countByView,
+  isDeletedUser,
+  nextSort,
+  selectUsers,
+  type UserSort,
+  type UserSortKey,
+  type UserView,
+} from '../lib/adminUserList';
 
 type AdminUser = Awaited<ReturnType<typeof api.admin.users>>[number];
 
@@ -154,6 +165,9 @@ function UsersTab() {
   const { user: me } = useAuth();
   const [deleteTarget, setDeleteTarget] = useState<AdminUser | null>(null);
   const [resetResult, setResetResult] = useState<{ email: string; password: string } | null>(null);
+  const [view, setView] = useState<UserView>('active');
+  const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<UserSort>(DEFAULT_USER_SORT);
   const { data: users, isLoading } = useQuery({
     queryKey: ['admin', 'users'],
     queryFn: () => api.admin.users(),
@@ -172,10 +186,11 @@ function UsersTab() {
     onError: (e) => toast({ title: '再設定に失敗しました', description: e instanceof Error ? e.message : '', variant: 'destructive' as any }),
   });
 
+  const counts = useMemo(() => countByView(users ?? []), [users]);
+  const shown = useMemo(() => selectUsers(users ?? [], { view, query, sort }), [users, view, query, sort]);
+
   if (isLoading || !users) return <Loading />;
 
-  const isDeleted = (u: AdminUser) => u.email.startsWith('deleted+') && u.email.endsWith('@removed.local');
-  const active = users.filter((u) => !isDeleted(u));
   const fmt = (n: number) => (n ?? 0).toLocaleString('ja-JP');
 
   const toggleRole = (u: AdminUser) => {
@@ -189,26 +204,75 @@ function UsersTab() {
   return (
     <>
       <p className="text-sm text-muted-foreground mb-3">
-        登録している人は {active.length} 人です。新しい人は「招待」のタブで招待のリンクを作って送ってください。
+        登録している人は {counts.active} 人です。新しい人は「招待」のタブで招待のリンクを作って送ってください。
       </p>
-      <div className="border rounded-md overflow-x-auto">
+      <div className="flex flex-wrap items-center gap-2 mb-3">
+        <div className="flex flex-wrap gap-1" role="group" aria-label="表示する人の切り口">
+          {USER_VIEWS.map((v) => (
+            <Button
+              key={v.id}
+              variant={view === v.id ? 'default' : 'outline'}
+              size="sm"
+              className="h-8"
+              aria-pressed={view === v.id}
+              onClick={() => setView(v.id)}
+            >
+              {v.label}
+              <span className="ml-1.5 tabular-nums opacity-70">{counts[v.id]}</span>
+            </Button>
+          ))}
+        </div>
+        <div className="relative ml-auto w-full sm:w-72">
+          <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="名前・メールアドレス・番号で探す"
+            aria-label="利用者を探す"
+            className="h-8 pl-8"
+          />
+        </div>
+      </div>
+      <div className="border rounded-md overflow-auto max-h-[70vh]">
         <table className="w-full text-sm">
-          <thead className="bg-muted/50 border-b">
+          <thead className="bg-muted border-b sticky top-0 z-10">
             <tr>
-              <th className="text-left p-2 font-medium">名前</th>
-              <th className="text-left p-2 font-medium">メールアドレス</th>
-              <th className="text-right p-2 font-medium">会議数</th>
-              <th className="text-center p-2 font-medium">役割</th>
-              <th className="text-left p-2 font-medium">登録日</th>
+              <SortHeader label="名前" column="name" sort={sort} onSort={setSort} />
+              <SortHeader label="メールアドレス" column="email" sort={sort} onSort={setSort} />
+              <SortHeader label="会議数" column="meetingCount" sort={sort} onSort={setSort} align="right" />
+              <SortHeader label="最終利用" column="lastMeetingAt" sort={sort} onSort={setSort} />
+              <SortHeader label="役割" column="role" sort={sort} onSort={setSort} align="center" />
+              <SortHeader label="登録日" column="createdAt" sort={sort} onSort={setSort} />
               <th className="text-right p-2 font-medium">操作</th>
             </tr>
           </thead>
           <tbody>
-            {active.map((u) => (
+            {shown.length === 0 && (
+              <tr>
+                <td colSpan={7} className="p-6 text-center text-muted-foreground">
+                  当てはまる人がいません。切り口か検索の言葉を変えてください。
+                </td>
+              </tr>
+            )}
+            {shown.map((u) => isDeletedUser(u) ? (
+              <tr key={u.id} className="border-b text-muted-foreground">
+                <td className="p-2">（削除済み）</td>
+                <td className="p-2">—</td>
+                <td className="p-2 text-right tabular-nums">{fmt(u.meetingCount)}</td>
+                <td className="p-2 text-xs">{u.lastMeetingAt ? new Date(u.lastMeetingAt).toLocaleDateString('ja-JP') : '—'}</td>
+                <td className="p-2 text-center">—</td>
+                <td className="p-2 text-xs">{new Date(u.createdAt).toLocaleDateString('ja-JP')}</td>
+                <td className="p-2" />
+              </tr>
+            ) : (
               <tr key={u.id} className="border-b hover:bg-muted/30">
                 <td className="p-2">{u.displayName ?? '—'}</td>
                 <td className="p-2">{u.email}</td>
                 <td className="p-2 text-right tabular-nums">{fmt(u.meetingCount)}</td>
+                <td className="p-2 text-xs text-muted-foreground" title="最後に会議を始めた日">
+                  {u.lastMeetingAt ? new Date(u.lastMeetingAt).toLocaleDateString('ja-JP') : '—'}
+                </td>
                 <td className="p-2 text-center">
                   <button
                     onClick={() => toggleRole(u)}
@@ -289,6 +353,40 @@ function UsersTab() {
         }}
       />
     </>
+  );
+}
+
+function SortHeader({
+  label,
+  column,
+  sort,
+  onSort,
+  align = 'left',
+}: {
+  label: string;
+  column: UserSortKey;
+  sort: UserSort;
+  onSort: (next: UserSort) => void;
+  align?: 'left' | 'right' | 'center';
+}) {
+  const active = sort.key === column;
+  const Icon = !active ? ArrowUpDown : sort.direction === 'asc' ? ArrowUp : ArrowDown;
+  const alignClass = align === 'right' ? 'text-right' : align === 'center' ? 'text-center' : 'text-left';
+  return (
+    <th
+      className={`${alignClass} p-2 font-medium`}
+      aria-sort={active ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
+    >
+      <button
+        type="button"
+        className="inline-flex items-center gap-1 hover:text-foreground"
+        onClick={() => onSort(nextSort(sort, column))}
+        title={`${label}で並べ替え`}
+      >
+        {label}
+        <Icon className={`h-3 w-3 ${active ? '' : 'opacity-40'}`} />
+      </button>
+    </th>
   );
 }
 

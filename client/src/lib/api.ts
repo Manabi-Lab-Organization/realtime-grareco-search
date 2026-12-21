@@ -139,6 +139,7 @@ export const api = {
         inviteVerifiedAt: string | null;
         createdAt: string;
         meetingCount: number;
+        lastMeetingAt: string | null;
       }>>('/admin/users'),
     updateUser: (id: number, data: Record<string, unknown>) =>
       request(`/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
