@@ -66,7 +66,7 @@ export function AutoGrarecoSettingsCard({
                 />
               </label>
               <label className="flex items-center justify-between gap-2 cursor-pointer">
-                <span>🌱 ディスカバー型 自動発火</span>
+                <span>🌱 話が止まったときにも描く</span>
                 <input
                   type="checkbox"
                   checked={ag.discover}

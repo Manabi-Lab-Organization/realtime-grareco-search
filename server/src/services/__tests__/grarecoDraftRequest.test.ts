@@ -54,7 +54,7 @@ describe('自動グラレコの下書きのモデルと頼み方', () => {
   it('形を指定して頼み、答えをそのまま返す', async () => {
     calls.json.mockResolvedValue({ text: '{"title":"A"}', stopReason: 'end_turn' });
     expect(await requestGrarecoDraftText('s', 'u', {})).toBe('{"title":"A"}');
-    expect(calls.json).toHaveBeenCalledWith('s', 'u', GRARECO_DRAFT_SCHEMA, expect.objectContaining({ model: 'claude-haiku-5-5', maxTokens: 2048 }));
+    expect(calls.json).toHaveBeenCalledWith('s', 'u', GRARECO_DRAFT_SCHEMA, expect.objectContaining({ model: 'claude-haiku-5-5', maxTokens: 4096 }));
     expect(calls.text).not.toHaveBeenCalled();
   });
 
@@ -66,7 +66,7 @@ describe('自動グラレコの下書きのモデルと頼み方', () => {
     arrange();
     calls.text.mockResolvedValue('{"title":"B"}');
     expect(await requestGrarecoDraftText('s', 'u', {})).toBe('{"title":"B"}');
-    expect(calls.text).toHaveBeenCalledWith('s', 'u', expect.objectContaining({ model: 'claude-haiku-5-5', effort: 'low', maxTokens: 2048 }));
+    expect(calls.text).toHaveBeenCalledWith('s', 'u', expect.objectContaining({ model: 'claude-haiku-5-5', effort: 'low', maxTokens: 4096 }));
   });
 
   it('形の指定を切ったときは、指示文だけで頼む', async () => {

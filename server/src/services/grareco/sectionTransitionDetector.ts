@@ -123,6 +123,7 @@ export interface SectionTransitionResult {
   shifted: boolean;
   sectionTitle: string | null;
   category: string | null;
+  phrase?: string;
   reason: 'cooldown' | 'no_match' | 'rejected' | 'confirmed';
 }
 
@@ -154,6 +155,7 @@ export async function detectSectionTransition(
       shifted: true,
       sectionTitle: result.sectionTitle || null,
       category: candidate.category,
+      phrase: candidate.phrase,
       reason: 'confirmed',
     };
   }

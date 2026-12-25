@@ -16,6 +16,17 @@ function ratesFor(model: string) {
 }
 
 const GEMINI_IMAGE_TOKENS_1K = 1_120;
+const GEMINI_IMAGE_TOKENS_2K = 1_680;
+
+export type GrarecoImageSize = '1K' | '2K';
+
+export function autoGrarecoImageSize(env: Record<string, string | undefined> = process.env): GrarecoImageSize {
+  return env.GRARECO_AUTO_IMAGE_SIZE?.trim().toUpperCase() === '1K' ? '1K' : '2K';
+}
+
+export function isFromAutoGrareco(row: { draftJson: unknown; metadata: unknown }): boolean {
+  return Boolean(row.draftJson) || (row.metadata as { fromAutoGrareco?: unknown } | null)?.fromAutoGrareco === true;
+}
 
 export const GEMINI_IMAGE_COST_USD = 0.0336;
 
@@ -31,12 +42,14 @@ export function geminiImageCostUsd(
     thoughtsTokenCount?: number;
   },
   model: string = DEFAULT_GRARECO_MODEL,
+  imageSize?: GrarecoImageSize,
 ): number | undefined {
   if (!usage) return undefined;
   const input = usage.promptTokenCount ?? 0;
   const output = usage.candidatesTokenCount ?? 0;
   if (!input && !output) return undefined;
-  const imageTokens = usage.imageTokenCount ?? Math.min(output, GEMINI_IMAGE_TOKENS_1K);
+  const defaultImageTokens = imageSize === '2K' ? GEMINI_IMAGE_TOKENS_2K : GEMINI_IMAGE_TOKENS_1K;
+  const imageTokens = usage.imageTokenCount ?? Math.min(output, defaultImageTokens);
   const textTokens = Math.max(0, output - imageTokens) + (usage.thoughtsTokenCount ?? 0);
   const rate = ratesFor(model);
   return (imageTokens * rate.image + textTokens * rate.text + input * rate.input) / 1_000_000;
@@ -64,6 +77,8 @@ export interface GrarecoImageResult {
   attempt?: number;
   imageQuality?: string;
   draftSections?: number;
+  layoutType?: string;
+  layoutDesign?: string;
   draftKind?: string;
   fallbackReason?: string;
 }
