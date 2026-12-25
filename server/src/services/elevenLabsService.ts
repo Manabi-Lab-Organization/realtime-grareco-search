@@ -81,6 +81,28 @@ function isHallucinationOnly(text: string): boolean {
   return false;
 }
 
+
+const PCM_BYTES_PER_MS = 32;
+const SOUND_LEVEL = 100;
+
+function hasSound(chunk: Buffer): boolean {
+  let sum = 0;
+  let n = 0;
+  for (let i = 0; i + 1 < chunk.length; i += 16, n++) sum += Math.abs(chunk.readInt16LE(i));
+  return n > 0 && sum / n >= SOUND_LEVEL;
+}
+
+function trimToLimit(chunks: Buffer[], limit: number): number {
+  let total = chunks.reduce((sum, c) => sum + c.length, 0);
+  let dropped = 0;
+  while (total > limit) {
+    const n = chunks.shift()!.length;
+    total -= n;
+    dropped += n;
+  }
+  return dropped;
+}
+
 const liveSessions = new Set<ElevenLabsSession>();
 
 export function listLiveSessions(): ElevenLabsSession[] {
@@ -116,8 +138,17 @@ export class ElevenLabsSession {
   private static readonly PARTIAL_TIMEOUT_MS = 2500;
 
   private audioBuffer: Buffer[] = [];
-  private isBuffering = false;
-  private static readonly MAX_BUFFER_SIZE = 50;
+  private static readonly MAX_BUFFER_BYTES = 150_000 * PCM_BYTES_PER_MS;
+  private pendingAudio: Buffer[] = [];
+  private replayedWithoutReply = false;
+
+  private static readonly CONNECT_TIMEOUT_MS = 8000;
+  private static readonly REPLY_LAG_MS = 2000;
+  private renewTimer: NodeJS.Timeout | null = null;
+  private renewing = false;
+  private static readonly RENEW_COMMIT_WAIT_MS = 3000;
+  private static readonly RENEW_SETTLE_MS = 400;
+  private static readonly RENEW_DELAY_MS = 200;
   private static readonly MAX_RECONNECT_ATTEMPTS = 100;
 
   private static readonly MAX_RECONNECT_WINDOW_MS = 10 * 60 * 1000;
@@ -129,6 +160,14 @@ export class ElevenLabsSession {
 
   private static readonly KEEPALIVE_INTERVAL_MS = 10000;
   private static readonly WATCHDOG_MS = 3 * 60 * 1000;
+
+  private static readonly RENEW_AFTER_MS = 50 * 60 * 1000;
+  private static readonly MAX_AGE_MS = 55 * 60 * 1000;
+  private static readonly PONG_TIMEOUT_MS = 35 * 1000;
+  private static readonly NO_REPLY_AUDIO_MS = 2 * 60 * 1000;
+  private connectedAt = 0;
+  private lastPongAt = 0;
+  private unansweredAudioMs = 0;
 
   constructor(
     private apiKey: string,
@@ -157,12 +196,13 @@ export class ElevenLabsSession {
     this.currentKeyterms = next;
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       console.log(`[ElevenLabs] Reconnecting to apply ${next.length} keyterms`);
-      this.ws.close();
+      this.renew();
     }
   }
 
   forceReconnect(): void {
     this.audioBuffer = [];
+    this.pendingAudio = [];
     this.partialBuffer = '';
     this.lastPartialTime = 0;
     console.log('[ElevenLabs] Force reconnect (transcription reset)');
@@ -196,10 +236,13 @@ export class ElevenLabsSession {
       headers: {
         'xi-api-key': this.apiKey,
       },
+      handshakeTimeout: ElevenLabsSession.CONNECT_TIMEOUT_MS,
     });
 
     this.ws.on('open', () => {
       console.log('[ElevenLabs] WebSocket connected ✓');
+      this.connectedAt = this.lastPongAt = Date.now();
+      this.unansweredAudioMs = 0;
       this.startKeepAlive();
       this.resetWatchdog();
       this.startPartialBufferCheck();
@@ -214,7 +257,10 @@ export class ElevenLabsSession {
       }, ElevenLabsSession.STABILITY_MS);
     });
 
+    this.ws.on('pong', () => { this.lastPongAt = Date.now(); });
+
     this.ws.on('message', (data: WebSocket.RawData) => {
+      this.unansweredAudioMs = 0;
       try {
         const msg = JSON.parse(data.toString());
         this.handleMessage(msg);
@@ -247,8 +293,12 @@ export class ElevenLabsSession {
         this.stableTimer = null;
       }
       this.ws = null;
+      const planned = this.renewing;
+      this.clearRenew();
       if (!this.isClosing) {
-        this.scheduleReconnect(reasonStr.includes('resource_exhausted'));
+        this.rescueUnfinished();
+        if (planned) this.reconnectAfterRenew();
+        else this.scheduleReconnect(reasonStr.includes('resource_exhausted'));
       } else {
         this.onClose();
       }
@@ -256,34 +306,84 @@ export class ElevenLabsSession {
   }
 
   sendAudio(chunk: Buffer): void {
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      const audioBase64 = chunk.toString('base64');
-      this.ws.send(JSON.stringify({
-        message_type: 'input_audio_chunk',
-        audio_base_64: audioBase64,
-      }));
+    if (this.ws?.readyState === WebSocket.OPEN && !this.renewing) {
+      this.sendChunk(chunk);
       this.resetWatchdog();
+      if (hasSound(chunk)) this.unansweredAudioMs += chunk.length / PCM_BYTES_PER_MS;
     } else if (!this.isClosing) {
       this.audioBuffer.push(Buffer.from(chunk));
-      if (this.audioBuffer.length > ElevenLabsSession.MAX_BUFFER_SIZE) {
-        this.audioBuffer.shift();
+      const dropped = trimToLimit(this.audioBuffer, ElevenLabsSession.MAX_BUFFER_BYTES);
+      if (dropped > 0 && !this.dropLogged) {
+        this.dropLogged = true;
+        console.warn(`[ElevenLabs] ${this.sessionId}: つながらない時間が長く、ためた音声の古い方から捨て始めた`);
       }
     }
+  }
+
+  private dropLogged = false;
+
+  private sendChunk(chunk: Buffer): void {
+    this.ws?.send(JSON.stringify({
+      message_type: 'input_audio_chunk',
+      audio_base_64: chunk.toString('base64'),
+    }));
+    this.pendingAudio.push(Buffer.from(chunk));
+    trimToLimit(this.pendingAudio, ElevenLabsSession.MAX_BUFFER_BYTES);
+  }
+
+  private markHeard(): void {
+    trimToLimit(this.pendingAudio, this.renewing ? 0 : ElevenLabsSession.REPLY_LAG_MS * PCM_BYTES_PER_MS);
+    this.replayedWithoutReply = false;
+  }
+
+  private renew(): void {
+    if (this.renewing || this.isClosing || this.ws?.readyState !== WebSocket.OPEN) return;
+    this.renewing = true;
+    this.finalize();
+    this.renewTimer = setTimeout(() => this.ws?.terminate(), ElevenLabsSession.RENEW_COMMIT_WAIT_MS);
+  }
+
+  private clearRenew(): void {
+    this.renewing = false;
+    if (this.renewTimer) {
+      clearTimeout(this.renewTimer);
+      this.renewTimer = null;
+    }
+  }
+
+  private rescueUnfinished(): void {
+    const text = filterHallucinations(this.partialBuffer);
+    this.partialBuffer = '';
+    this.lastPartialTime = 0;
+    if (text.trim() && !isHallucinationOnly(text)) {
+      console.log(`[ElevenLabs] Recovering unfinished partial: ${text.length} chars`);
+      this.onTranscript({ text, type: 'final', isFinal: true });
+    }
+    if (this.pendingAudio.length > 0 && !this.replayedWithoutReply) {
+      this.audioBuffer = [...this.pendingAudio, ...this.audioBuffer];
+      trimToLimit(this.audioBuffer, ElevenLabsSession.MAX_BUFFER_BYTES);
+      this.replayedWithoutReply = true;
+    }
+    this.pendingAudio = [];
+  }
+
+  private reconnectAfterRenew(): void {
+    this.reconnectAttempts = 0;
+    this.reconnectDelay = 1000;
+    this.firstReconnectAt = 0;
+    this.reconnectTimeout = setTimeout(() => {
+      this.reconnectTimeout = null;
+      this.connect();
+    }, ElevenLabsSession.RENEW_DELAY_MS);
   }
 
   private flushAudioBuffer(): void {
     if (this.audioBuffer.length === 0) return;
     console.log(`[ElevenLabs] Flushing ${this.audioBuffer.length} buffered audio chunks`);
-    for (const chunk of this.audioBuffer) {
-      if (this.ws?.readyState === WebSocket.OPEN) {
-        const audioBase64 = chunk.toString('base64');
-        this.ws.send(JSON.stringify({
-          message_type: 'input_audio_chunk',
-          audio_base_64: audioBase64,
-        }));
-      }
-    }
+    const chunks = this.audioBuffer;
     this.audioBuffer = [];
+    this.dropLogged = false;
+    for (const chunk of chunks) this.sendChunk(chunk);
   }
 
   finalize(): void {
@@ -307,6 +407,8 @@ export class ElevenLabsSession {
       this.stableTimer = null;
     }
     this.audioBuffer = [];
+    this.pendingAudio = [];
+    this.clearRenew();
     if (this.reconnectTimeout) {
       clearTimeout(this.reconnectTimeout);
       this.reconnectTimeout = null;
@@ -353,6 +455,7 @@ export class ElevenLabsSession {
     if (msgType === 'partial_transcript') {
       const text = (msg.text as string) || '';
       if (text.trim()) {
+        this.markHeard();
         this.partialBuffer = text;
         this.lastPartialTime = Date.now();
 
@@ -370,6 +473,11 @@ export class ElevenLabsSession {
       this.reconnectDelay = 1000;
       this.firstReconnectAt = 0;
       this.interruptionNotified = false;
+      this.markHeard();
+      if (this.renewing) {
+        if (this.renewTimer) clearTimeout(this.renewTimer);
+        this.renewTimer = setTimeout(() => this.ws?.terminate(), ElevenLabsSession.RENEW_SETTLE_MS);
+      }
 
       const rawText = (msg.text as string) || '';
       const text = filterHallucinations(rawText);
@@ -397,10 +505,24 @@ export class ElevenLabsSession {
       }
       return;
     }
+
+    console.warn(`[ElevenLabs] 未対応の知らせ: ${msgType}`);
+    if (msgType === 'session_time_limit_exceeded') this.ws?.terminate();
   }
 
   private startKeepAlive(): void {
     this.keepAliveInterval = setInterval(() => {
+      if (this.renewing) return;
+      const stale = this.staleReason(Date.now());
+      if (stale) {
+        console.warn(`[ElevenLabs] ${this.sessionId}: ${stale.reason} — つなぎ直す`);
+        if (stale.alive) {
+          this.renew();
+          return;
+        }
+        this.ws?.terminate();
+        return;
+      }
       if (this.ws?.readyState === WebSocket.OPEN) {
         try {
           this.ws.ping();
@@ -410,6 +532,16 @@ export class ElevenLabsSession {
         }
       }
     }, ElevenLabsSession.KEEPALIVE_INTERVAL_MS);
+  }
+
+  private staleReason(now: number): { reason: string; alive: boolean } | null {
+    const age = now - this.connectedAt;
+    if (now - this.lastPongAt > ElevenLabsSession.PONG_TIMEOUT_MS) return { reason: '接続の応答（pong）が途絶えた', alive: false };
+    if (this.unansweredAudioMs >= ElevenLabsSession.NO_REPLY_AUDIO_MS) return { reason: '音声を送っても文字起こしが返ってこない', alive: false };
+    if (age >= ElevenLabsSession.MAX_AGE_MS || (age >= ElevenLabsSession.RENEW_AFTER_MS && !this.partialBuffer)) {
+      return { reason: `接続から ${Math.round(age / 60000)} 分（60 分で切られる前の張り直し）`, alive: true };
+    }
+    return null;
   }
 
   private stopKeepAlive(): void {
@@ -436,23 +568,12 @@ export class ElevenLabsSession {
 
   private startPartialBufferCheck(): void {
     this.partialCheckInterval = setInterval(() => {
-      if (this.isClosing) return;
+      if (this.isClosing || this.renewing) return;
       if (this.partialBuffer && this.lastPartialTime > 0) {
         const elapsed = Date.now() - this.lastPartialTime;
         if (elapsed > ElevenLabsSession.PARTIAL_TIMEOUT_MS) {
-          const recoveredText = filterHallucinations(this.partialBuffer);
-          if (recoveredText.trim() && !isHallucinationOnly(recoveredText)) {
-            console.log(`[ElevenLabs] Recovering stale partial (${elapsed}ms): ${recoveredText.length} chars`);
-            this.onTranscript({
-              text: recoveredText,
-              type: 'final',
-              isFinal: true,
-            });
-          }
-          this.partialBuffer = '';
-          this.lastPartialTime = 0;
-          console.log('[ElevenLabs] Watchdog: stale partial detected – forcing reconnect');
-          this.ws?.close();
+          console.log(`[ElevenLabs] Watchdog: stale partial (${elapsed}ms) – renewing`);
+          this.renew();
         }
       }
     }, 1000);
