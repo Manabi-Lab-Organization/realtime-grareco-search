@@ -2,13 +2,17 @@ import { ThinkingLevel } from '@google/genai';
 import { createGenAI } from './llm/genaiClient.js';
 import { dateContextBlock, markWeekdayMismatches, logWeekdayMismatches } from './dateWeekday.js';
 import { AppError, BadRequestError } from '../errors/AppError.js';
+import type { GrarecoVisualStyle } from './grareco/types.js';
 import {
   buildGrarecoInput,
+  buildAutoGrarecoPrompt,
   buildGrarecoPrompt,
   buildRevisePrompt,
   loadGrarecoReferenceImages,
   type GrarecoReferenceImage,
 } from './grareco/grarecoPrompt.js';
+import type { GrarecoDesign } from './grareco/grarecoDesigns.js';
+import { buildStructuredGrarecoPrompt, type GrarecoLayout } from './grareco/grarecoLayout.js';
 import {
   grarecoImageModel,
   grarecoThinkingConfig,
@@ -20,6 +24,8 @@ import {
   readImageDimensions,
   readImageTokenCount,
   type GrarecoImageResult,
+  autoGrarecoImageSize,
+  type GrarecoImageSize,
 } from './grareco/imageOutput.js';
 import {
   applyThemeGroups,
@@ -1481,10 +1487,39 @@ export async function generateGraphicRecording(
   }
 ): Promise<GrarecoImageResult> {
   const inputData = buildGrarecoInput(text, options);
-  return generateGrarecoGemini(MODEL_IMAGE, inputData);
+  return generateGrarecoGemini(MODEL_IMAGE, inputData, (refCount) => buildGrarecoPrompt(inputData, refCount));
 }
 
-async function generateGrarecoGemini(model: string, inputData: string): Promise<GrarecoImageResult> {
+export async function generateAutoGraphicRecording(
+  draftText: string,
+  visualStyle?: GrarecoVisualStyle,
+  layout?: GrarecoLayout | null,
+  design?: GrarecoDesign,
+): Promise<GrarecoImageResult> {
+  const inputData = buildGrarecoInput(draftText);
+  if (layout) {
+    try {
+      const result = await generateGrarecoGemini(MODEL_IMAGE, inputData, (refCount) =>
+        buildStructuredGrarecoPrompt(layout, refCount, design),
+        autoGrarecoImageSize(),
+      );
+      return { ...result, layoutType: layout.type, layoutDesign: design?.id };
+    } catch (err) {
+      console.warn(`[Grareco] 構造つきの描き方に失敗。枠を並べる描き方で描き直す: ${err instanceof Error ? err.message : err}`);
+    }
+  }
+  return generateGrarecoGemini(MODEL_IMAGE, inputData, (refCount) =>
+    buildAutoGrarecoPrompt(inputData, refCount, visualStyle),
+    autoGrarecoImageSize(),
+  );
+}
+
+async function generateGrarecoGemini(
+  model: string,
+  inputData: string,
+  buildPrompt: (refImageCount: number) => string,
+  imageSize?: GrarecoImageSize,
+): Promise<GrarecoImageResult> {
   const refImages = loadGrarecoReferenceImages().slice(0, grarecoRefImageCount());
   const aspectRatio = decideAspectRatio(inputData.length);
   console.log(`[Grareco] 参照画像: ${refImages.length}枚, 画角: ${aspectRatio}（入力 ${inputData.length}文字）`);
@@ -1505,8 +1540,9 @@ async function generateGrarecoGemini(model: string, inputData: string): Promise<
       await new Promise((resolve) => setTimeout(resolve, attemptConfig.delayMs));
     }
     const currentRefImages = refImageParts.slice(0, attemptConfig.refCount);
-    const prompt = buildGrarecoPrompt(inputData, currentRefImages.length);
+    const prompt = buildPrompt(currentRefImages.length);
     const contentParts = [...currentRefImages, { text: prompt }];
+    const attemptImageSize = attemptConfig.aspectRatio ? imageSize : undefined;
 
     try {
       console.log(
@@ -1523,7 +1559,7 @@ async function generateGrarecoGemini(model: string, inputData: string): Promise<
             },
           },
           automaticFunctionCalling: { disable: true },
-          ...(attemptConfig.aspectRatio ? { imageConfig: { aspectRatio: attemptConfig.aspectRatio } } : {}),
+          ...(attemptConfig.aspectRatio ? { imageConfig: { aspectRatio: attemptConfig.aspectRatio, ...(attemptImageSize ? { imageSize: attemptImageSize } : {}) } } : {}),
           ...grarecoThinkingConfig(model),
         } as any,
       });
@@ -1551,9 +1587,9 @@ async function generateGrarecoGemini(model: string, inputData: string): Promise<
           candidatesTokenCount: usageMetadata?.candidatesTokenCount,
           imageTokenCount: readImageTokenCount(usageMetadata),
           thoughtsTokenCount: usageMetadata?.thoughtsTokenCount,
-        }, model) ?? GEMINI_IMAGE_COST_USD;
+        }, model, attemptImageSize) ?? GEMINI_IMAGE_COST_USD;
       console.log(
-        `[Grareco] 生成成功: model=${model}, refImages=${currentRefImages.length}, aspectRatio=${attemptConfig.aspectRatio ?? '指定なし'}, 寸法=${dimensions ?? '不明'}, attempt=${i + 1}, costUsd=${costUsd.toFixed(4)}`
+        `[Grareco] 生成成功: model=${model}, refImages=${currentRefImages.length}, aspectRatio=${attemptConfig.aspectRatio ?? '指定なし'}, imageSize=${attemptImageSize ?? '指定なし'}, 寸法=${dimensions ?? '不明'}, attempt=${i + 1}, costUsd=${costUsd.toFixed(4)}`
       );
       return {
         imageUrl: `data:${mimeType};base64,${imagePart.inlineData.data}`,
@@ -1575,6 +1611,7 @@ export async function reviseGraphicRecording(
   originalImageUrl: string,
   originalText: string,
   revisionInstruction: string,
+  imageSize?: GrarecoImageSize,
 ): Promise<GrarecoImageResult> {
   const model = MODEL_IMAGE;
   const prompt = buildRevisePrompt(originalText, revisionInstruction);
@@ -1593,8 +1630,8 @@ export async function reviseGraphicRecording(
 
   const contentParts = [...imageParts, { text: prompt }];
 
-  try {
-    const response = await ai.models.generateContent({
+  const generate = (size?: GrarecoImageSize) =>
+    ai.models.generateContent({
       model,
       contents: [{ role: 'user', parts: contentParts }],
       config: {
@@ -1605,12 +1642,25 @@ export async function reviseGraphicRecording(
           },
         },
         automaticFunctionCalling: { disable: true },
+        ...(size ? { imageConfig: { imageSize: size } } : {}),
         ...grarecoThinkingConfig(model),
       } as any,
     });
+  const findImage = (res: Awaited<ReturnType<typeof generate>>) =>
+    res.candidates?.[0]?.content?.parts?.find((part: any) => part.inlineData);
 
-    const candidate = response.candidates?.[0];
-    const imagePart = candidate?.content?.parts?.find((part: any) => part.inlineData);
+  try {
+    let usedSize = imageSize;
+    let response = await generate(usedSize).catch((err: unknown) => {
+      if (!usedSize) throw err;
+      console.warn(`[Grareco] 修正（${usedSize}）に失敗:`, err instanceof Error ? err.message : err);
+      return null;
+    });
+    if (usedSize && !(response && findImage(response)?.inlineData?.data)) {
+      usedSize = undefined;
+      response = await generate();
+    }
+    const imagePart = response ? findImage(response) : undefined;
 
     if (!imagePart?.inlineData?.data) {
       throw new AppError(500, '修正画像データを取得できませんでした');
@@ -1627,7 +1677,8 @@ export async function reviseGraphicRecording(
           candidatesTokenCount: reviseUsage?.candidatesTokenCount,
           imageTokenCount: readImageTokenCount(reviseUsage),
           thoughtsTokenCount: reviseUsage?.thoughtsTokenCount,
-        }, model) ?? GEMINI_IMAGE_COST_USD,
+        }, model, usedSize) ?? GEMINI_IMAGE_COST_USD,
+      imageDimensions: readImageDimensions(Buffer.from(imagePart.inlineData.data, 'base64')),
     };
   } catch (error) {
     console.error('Graphic recording revision error:', error);

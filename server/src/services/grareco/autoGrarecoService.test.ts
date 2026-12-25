@@ -85,11 +85,11 @@ expect(
   shortTr,
 );
 
-const longContent = 'あ'.repeat(8000);
+const longContent = 'あ'.repeat(14000);
 const longTr = formatTranscripts([{ speaker: 'X', content: longContent, startTime: 0 }]);
 expect(
-  '6000 文字を超える分は末尾を残し、先頭に … を付ける',
-  longTr.length <= 6001 && longTr.startsWith('…'),
+  '12000 文字を超える分は末尾を残し、先頭に … を付ける',
+  longTr.length <= 12001 && longTr.startsWith('…'),
   `len=${longTr.length}`,
 );
 

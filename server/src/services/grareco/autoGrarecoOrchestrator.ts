@@ -1,6 +1,6 @@
 
 import { serverFeatures } from '../features.js';
-import { eq, and, gte, sql, inArray, isNull, asc } from 'drizzle-orm';
+import { eq, and, gte, lt, sql, inArray, isNull, asc } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { transcripts, graphicRecordings, users, meetings, structuredSummaries } from '../../db/schema.js';
 import { parseNgKeywords, filterNgTranscripts } from '../ngKeywordFilterService.js';
@@ -26,8 +26,10 @@ import {
 import {
   generateReflectDraft,
   generateDiscoverDraft,
+  generateOverviewDraft,
+  RECENT_WINDOW_MS as DRAFT_WINDOW_MS,
 } from './autoGrarecoService.js';
-import { generateGraphicRecording } from '../geminiService.js';
+import { generateAutoGraphicRecording, generateGraphicRecording } from '../geminiService.js';
 import { withCompressedGrarecoImage } from './grarecoImageCompress.js';
 import { broadcastToUser } from '../research/connectionRegistry.js';
 import {
@@ -36,7 +38,10 @@ import {
   type GrarecoTriggerType,
   type GrarecoDraft,
 } from './types.js';
+import { pickGrarecoDesign, type GrarecoDesign } from './grarecoDesigns.js';
+import { autoGrarecoUsesStructure, requestGrarecoLayout, type GrarecoLayout } from './grarecoLayout.js';
 import { isInFireCooldown } from './firePacing.js';
+import { phraseCutMs, usableCutMs, windowStartMs, type TimedText } from './topicCut.js';
 
 function buildImageSourceFromDraft(draft: GrarecoDraft): string {
   const lines: string[] = [];
@@ -80,6 +85,8 @@ interface MeetingState {
   lastAutoFireAt: number;
   lastFiredTranscriptEndMs: number;
   isProcessing: boolean;
+  pendingCutMs: number | null;
+  overviewDrawn: boolean;
   pendingPromotions: Map<number, NodeJS.Timeout>;
 }
 
@@ -93,6 +100,8 @@ function ensureMeetingState(meetingId: number, userId?: number): MeetingState {
       lastAutoFireAt: 0,
       lastFiredTranscriptEndMs: 0,
       isProcessing: false,
+      pendingCutMs: null,
+      overviewDrawn: false,
       pendingPromotions: new Map(),
     };
     meetingState.set(meetingId, s);
@@ -136,12 +145,12 @@ async function getUserAutoGrarecoSettings(userId: number): Promise<AutoGrarecoSe
   }
 }
 
-async function getRecentWindowText(meetingId: number, windowMs: number): Promise<string> {
+async function getRecentWindow(meetingId: number, windowMs: number): Promise<{ text: string; rows: TimedText[] }> {
   const [{ maxStart } = { maxStart: null }] = await db
     .select({ maxStart: sql<number | null>`max(${transcripts.startTime})` })
     .from(transcripts)
     .where(and(eq(transcripts.meetingId, meetingId), eq(transcripts.isFinal, true)));
-  if (maxStart == null) return '';
+  if (maxStart == null) return { text: '', rows: [] };
   const cutoff = Math.max(0, maxStart - windowMs);
 
   const rawRows = await db
@@ -165,8 +174,7 @@ async function getRecentWindowText(meetingId: number, windowMs: number): Promise
     .where(eq(meetings.id, meetingId))
     .limit(1);
   const rows = filterNgTranscripts(rawRows, parseNgKeywords(mtg?.ngKeywords));
-  if (rows.length === 0) return '';
-  return rows.map((r) => `${r.speaker ?? '?'}: ${r.content}`).join('\n');
+  return { text: rows.map((r) => `${r.speaker ?? '?'}: ${r.content}`).join('\n'), rows };
 }
 
 async function countStage2InLastHour(meetingId: number, userId: number): Promise<number> {
@@ -201,6 +209,8 @@ async function promoteToImage(
 ): Promise<PromoteResult> {
   const s = ensureMeetingState(meetingId);
   s.pendingPromotions.delete(recordingId);
+  const readyLayout = pendingLayouts.get(recordingId);
+  pendingLayouts.delete(recordingId);
 
   if (!options.bypassHourlyLimit) {
     const settings = await getUserAutoGrarecoSettings(userId);
@@ -229,10 +239,16 @@ async function promoteToImage(
   if (!row || row.stage === 'image') return 'skipped';
 
   const draft = row.draftJson as GrarecoDraft | null;
-  const imageInput = draft ? buildImageSourceFromDraft(draft) : row.sourceText;
 
   try {
-    const result = await withCompressedGrarecoImage(await generateGraphicRecording(imageInput), `auto meeting=${meetingId} rec=${recordingId}`);
+    const layout = draft ? await (readyLayout ?? startLayout(draft, row.sourceText)) : null;
+    const design = layout ? await chooseDesign(meetingId, layout) : undefined;
+    const result = await withCompressedGrarecoImage(
+      draft
+        ? await generateAutoGraphicRecording(buildImageSourceFromDraft(draft), draft.visualStyle, layout, design)
+        : await generateGraphicRecording(row.sourceText),
+      `auto meeting=${meetingId} rec=${recordingId}`,
+    );
     const imageUrl = result.imageUrl;
     await db
       .update(graphicRecordings)
@@ -247,6 +263,8 @@ async function promoteToImage(
           imageDimensions: result.imageDimensions,
           refImagesUsed: result.refImagesUsed,
           attempt: result.attempt,
+          layoutType: result.layoutType,
+          layoutDesign: result.layoutDesign,
         },
       })
       .where(and(eq(graphicRecordings.id, recordingId), eq(graphicRecordings.meetingId, meetingId)));
@@ -277,12 +295,37 @@ function schedulePromotion(meetingId: number, userId: number, recordingId: numbe
   s.pendingPromotions.set(recordingId, timer);
 }
 
+const pendingLayouts = new Map<number, Promise<GrarecoLayout | null>>();
+
+function startLayout(draft: GrarecoDraft, sourceText: string): Promise<GrarecoLayout | null> {
+  if (!autoGrarecoUsesStructure() || draft.visualStyle !== 'reflect_map') return Promise.resolve(null);
+  return requestGrarecoLayout(draft, sourceText);
+}
+
+async function chooseDesign(meetingId: number, layout: GrarecoLayout): Promise<GrarecoDesign> {
+  let used: string[] = [];
+  try {
+    const rows = await db
+      .select({ design: sql<string | null>`${graphicRecordings.metadata}->>'layoutDesign'` })
+      .from(graphicRecordings)
+      .where(and(eq(graphicRecordings.meetingId, meetingId), eq(graphicRecordings.stage, 'image')))
+      .orderBy(asc(graphicRecordings.id));
+    used = rows.map((r) => r.design).filter((d): d is string => !!d);
+  } catch (err) {
+    console.warn('[autoGrareco] design history unavailable:', err instanceof Error ? err.message : err);
+  }
+  const design = pickGrarecoDesign(layout.type, layout.blocks.filter((b) => !b.side).length, used, meetingId);
+  console.log(`[autoGrareco] design meeting=${meetingId} type=${layout.type} design=${design.id}`);
+  return design;
+}
+
 export function cancelPendingPromotion(meetingId: number, recordingId: number): boolean {
   const s = ensureMeetingState(meetingId);
   const timer = s.pendingPromotions.get(recordingId);
   if (!timer) return false;
   clearTimeout(timer);
   s.pendingPromotions.delete(recordingId);
+  pendingLayouts.delete(recordingId);
   if (s.userId) {
     broadcastToUser(s.userId, 'grareco_skipped', {
       recordingId,
@@ -340,21 +383,48 @@ export async function promotePendingForMeeting(
   return { promoted, remaining, total };
 }
 
+
+async function isSparse(meetingId: number, sinceMs: number, untilMs?: number): Promise<boolean> {
+  let { count, chars } = { count: 0, chars: 0 };
+  if (sinceMs > 0) {
+    ({ count, chars } = await getNewTranscriptStats(meetingId, sinceMs, untilMs));
+  } else {
+    const { rows } = await getRecentWindow(meetingId, DRAFT_WINDOW_MS);
+    const used = untilMs === undefined ? rows : rows.filter((r) => r.startTime < untilMs);
+    count = used.length;
+    chars = used.reduce((n, r) => n + r.content.length, 0);
+  }
+  return count < MIN_NEW_TRANSCRIPTS_FOR_AUTO_FIRE || chars < MIN_NEW_CHARS_FOR_AUTO_FIRE;
+}
+
 export async function emitDraft(
   meetingId: number,
   userId: number,
   triggerType: GrarecoTriggerType,
   isReflectFamily: boolean,
-  options: { forceManualPromote?: boolean; sinceTranscriptStartMs?: number } = {},
+  options: { always?: boolean; forceManualPromote?: boolean; sinceTranscriptStartMs?: number; untilTranscriptStartMs?: number } = {},
 ): Promise<void> {
   const ms = ensureMeetingState(meetingId, userId);
   const sinceMs = options.sinceTranscriptStartMs ?? ms.lastFiredTranscriptEndMs;
   const generator = isReflectFamily ? generateReflectDraft : generateDiscoverDraft;
-  const { draft, sourceText, researchRefs, lastTranscriptStartMs } = await generator(
-    meetingId,
-    triggerType,
-    sinceMs > 0 ? sinceMs : undefined,
-  );
+  const sparse = isReflectFamily && (await isSparse(meetingId, sinceMs, options.untilTranscriptStartMs));
+  const overview =
+    sparse && (options.always || !ms.overviewDrawn) ? await generateOverviewDraft(meetingId, triggerType) : null;
+  if (sparse && !overview && !options.always) {
+    updateBaselineToLatest(meetingId);
+    console.log(
+      `[autoGrarecoOrchestrator] ${triggerType} skipped (sparse) meeting=${meetingId} overviewDrawn=${ms.overviewDrawn}`,
+    );
+    return;
+  }
+  const { draft, sourceText, researchRefs, lastTranscriptStartMs } = overview
+    ? { ...overview, lastTranscriptStartMs: 0 }
+    : await generator(
+        meetingId,
+        triggerType,
+        sinceMs > 0 ? sinceMs : undefined,
+        options.untilTranscriptStartMs,
+      );
 
   const [saved] = await db
     .insert(graphicRecordings)
@@ -367,6 +437,7 @@ export async function emitDraft(
       draftJson: draft,
       researchInsightIds: researchRefs.map((r) => r.insightId),
       visualStyle: draft.visualStyle,
+      ...(overview ? { metadata: { draftKind: 'overview' } } : {}),
     })
     .returning({ id: graphicRecordings.id });
 
@@ -384,17 +455,20 @@ export async function emitDraft(
   });
 
   if (willAutoPromote) {
+    pendingLayouts.set(saved.id, startLayout(draft, sourceText));
     schedulePromotion(meetingId, userId, saved.id);
   }
 
   ms.lastAutoFireAt = Date.now();
+  ms.overviewDrawn = overview !== null;
   if (lastTranscriptStartMs > ms.lastFiredTranscriptEndMs) {
     ms.lastFiredTranscriptEndMs = lastTranscriptStartMs;
   }
+  if (ms.pendingCutMs !== null && ms.pendingCutMs <= ms.lastFiredTranscriptEndMs + 1) ms.pendingCutMs = null;
   updateBaselineToLatest(meetingId);
   recordAnyFire(meetingId);
   console.log(
-    `[autoGrarecoOrchestrator] ${triggerType} fired meeting=${meetingId} rec=${saved.id} willAutoPromote=${willAutoPromote} cutoff=${ms.lastFiredTranscriptEndMs}`,
+    `[autoGrarecoOrchestrator] ${triggerType} fired meeting=${meetingId} rec=${saved.id} willAutoPromote=${willAutoPromote} cutoff=${ms.lastFiredTranscriptEndMs} overview=${overview !== null}`,
   );
 }
 
@@ -419,24 +493,45 @@ export async function processFinalTranscript(
 
   s.isProcessing = true;
   try {
+    if (settings.reflect && !inFireCooldown && s.pendingCutMs !== null) {
+      const cut = await resolveCut(meetingId, s, s.pendingCutMs);
+      s.pendingCutMs = null;
+      if (cut !== undefined) {
+        console.log(`[autoGrarecoOrchestrator] cut at remembered topic shift meeting=${meetingId} cut=${cut}`);
+        await emitDraft(meetingId, userId, 'auto_reflect', true, { untilTranscriptStartMs: cut });
+        return;
+      }
+    }
+
     if (settings.reflect) {
-      const windowText = await getRecentWindowText(meetingId, RECENT_WINDOW_MS);
-      if (windowText.length > 0) {
-        const detection = await detectTopicShift(meetingId, windowText);
-        if (detection.shifted && !inFireCooldown) {
-          await emitDraft(meetingId, userId, 'auto_reflect', true);
-          return;
+      const recent = await getRecentWindow(meetingId, RECENT_WINDOW_MS);
+      if (recent.text.length > 0) {
+        const detection = await detectTopicShift(meetingId, recent.text);
+        if (detection.shifted) {
+          const shiftMs = windowStartMs(recent.rows);
+          if (!inFireCooldown) {
+            await emitDraft(meetingId, userId, 'auto_reflect', true, {
+              untilTranscriptStartMs: await resolveCut(meetingId, s, shiftMs),
+            });
+            return;
+          }
+          s.pendingCutMs = shiftMs;
+          updateBaselineToLatest(meetingId);
+          console.log(`[autoGrarecoOrchestrator] topic shift remembered (cooldown) meeting=${meetingId} cut=${shiftMs}`);
         }
       }
     }
 
     if (settings.reflect && !inFireCooldown) {
-      const recentText = await getRecentWindowText(meetingId, SECTION_RECENT_MS);
-      const prevContext = await getRecentWindowText(meetingId, RECENT_WINDOW_MS);
-      if (recentText.length > 0) {
-        const result = await detectSectionTransition(meetingId, recentText, prevContext);
+      const recent = await getRecentWindow(meetingId, SECTION_RECENT_MS);
+      const prevContext = await getRecentWindow(meetingId, RECENT_WINDOW_MS);
+      if (recent.text.length > 0) {
+        const result = await detectSectionTransition(meetingId, recent.text, prevContext.text);
         if (result.shifted) {
-          await emitDraft(meetingId, userId, 'auto_milestone', true);
+          const cutMs = phraseCutMs(recent.rows, result.phrase ?? null, result.category);
+          await emitDraft(meetingId, userId, 'auto_milestone', true, {
+            untilTranscriptStartMs: await resolveCut(meetingId, s, cutMs),
+          });
           return;
         }
       }
@@ -451,6 +546,12 @@ export async function processFinalTranscript(
   }
 }
 
+async function resolveCut(meetingId: number, s: MeetingState, cutMs: number | null): Promise<number | undefined> {
+  if (cutMs === null) return undefined;
+  const { chars } = await getNewTranscriptStats(meetingId, s.lastFiredTranscriptEndMs, cutMs);
+  return usableCutMs(cutMs, s.lastFiredTranscriptEndMs, chars);
+}
+
 export async function fireFromUserConfirmation(
   meetingId: number,
   userId: number,
@@ -462,7 +563,7 @@ export async function fireFromUserConfirmation(
 
   s.isProcessing = true;
   try {
-    await emitDraft(meetingId, userId, 'auto_reflect', true);
+    await emitDraft(meetingId, userId, 'auto_reflect', true, { always: true });
     return { ok: true };
   } catch (err) {
     console.error(
@@ -480,16 +581,9 @@ const silenceCallbacks: SilenceFireCallbacks = {
     const ms = ensureMeetingState(meetingId);
     if (ms.isProcessing) return;
     if (!(await isSummaryReady(meetingId))) return;
-    const stats = await getNewTranscriptStats(meetingId, ms.lastFiredTranscriptEndMs);
-    if (stats.count < MIN_NEW_TRANSCRIPTS_FOR_AUTO_FIRE || stats.chars < MIN_NEW_CHARS_FOR_AUTO_FIRE) {
-      console.log(
-        `[autoGrarecoOrchestrator] auto_discover skipped meeting=${meetingId} newTranscripts=${stats.count} newChars=${stats.chars} (need >= ${MIN_NEW_TRANSCRIPTS_FOR_AUTO_FIRE} AND >= ${MIN_NEW_CHARS_FOR_AUTO_FIRE})`,
-      );
-      return;
-    }
     ms.isProcessing = true;
     try {
-      await emitDraft(meetingId, userId, 'auto_discover', false);
+      await emitDraft(meetingId, userId, 'auto_fallback', true);
     } finally {
       ms.isProcessing = false;
     }
@@ -498,13 +592,6 @@ const silenceCallbacks: SilenceFireCallbacks = {
     const ms = ensureMeetingState(meetingId);
     if (ms.isProcessing) return;
     if (!(await isSummaryReady(meetingId))) return;
-    const stats = await getNewTranscriptStats(meetingId, ms.lastFiredTranscriptEndMs);
-    if (stats.count < MIN_NEW_TRANSCRIPTS_FOR_AUTO_FIRE || stats.chars < MIN_NEW_CHARS_FOR_AUTO_FIRE) {
-      console.log(
-        `[autoGrarecoOrchestrator] auto_fallback skipped meeting=${meetingId} newTranscripts=${stats.count} newChars=${stats.chars} (need >= ${MIN_NEW_TRANSCRIPTS_FOR_AUTO_FIRE} AND >= ${MIN_NEW_CHARS_FOR_AUTO_FIRE})`,
-      );
-      return;
-    }
     ms.isProcessing = true;
     try {
       await emitDraft(meetingId, userId, 'auto_fallback', true);
@@ -581,7 +668,10 @@ export async function cleanupAutoGrareco(
 ): Promise<void> {
   const s = meetingState.get(meetingId);
   if (s) {
-    for (const t of s.pendingPromotions.values()) clearTimeout(t);
+    for (const [recordingId, t] of s.pendingPromotions) {
+      clearTimeout(t);
+      pendingLayouts.delete(recordingId);
+    }
     s.pendingPromotions.clear();
 
     const effectiveUserId = userId ?? s.userId;
@@ -592,6 +682,7 @@ export async function cleanupAutoGrareco(
           s.isProcessing = true;
           try {
             await emitDraft(meetingId, effectiveUserId, 'auto_meeting_end', true, {
+              always: true,
               forceManualPromote: true,
               sinceTranscriptStartMs: s.lastFiredTranscriptEndMs,
             });
@@ -632,6 +723,7 @@ async function getNewTranscriptCount(meetingId: number, sinceStartMs: number): P
 async function getNewTranscriptStats(
   meetingId: number,
   sinceStartMs: number,
+  untilStartMs?: number,
 ): Promise<{ count: number; chars: number }> {
   const rawRows = await db
     .select({ content: transcripts.content })
@@ -641,6 +733,7 @@ async function getNewTranscriptStats(
         eq(transcripts.meetingId, meetingId),
         eq(transcripts.isFinal, true),
         gte(transcripts.startTime, sinceStartMs + 1),
+        ...(untilStartMs === undefined ? [] : [lt(transcripts.startTime, untilStartMs)]),
       ),
     );
   const [mtg] = await db

@@ -44,6 +44,7 @@ import type { GrarecoImageResult } from '../services/grareco/imageOutput.js';
 import { withCompressedGrarecoImage } from '../services/grareco/grarecoImageCompress.js';
 import { sendMeetingMinutesEmail } from '../services/emailService.js';
 import { getDetectedTermsByMeeting, excludeTerm } from '../services/termGlossaryService.js';
+import { autoGrarecoImageSize, isFromAutoGrareco } from '../services/grareco/imageOutput.js';
 import { foldPausedSet, recordedDurationSeconds } from '../services/recordingMeter.js';
 import { buildSpeakerMapping, applySpeakerMapping } from '../services/participantMappingService.js';
 import { parseNgKeywords, filterNgTranscripts, isNgContent } from '../services/ngKeywordFilterService.js';
@@ -1747,8 +1748,14 @@ router.post('/:id/graphic-recording/:recordingId/revise', grarecoReviseLimiter, 
     manualGrarecoInFlight.add(lockKey);
     reviseLockKey = lockKey;
 
+    const fromAutoGrareco = isFromAutoGrareco(original);
     const revised = await withCompressedGrarecoImage(
-      await reviseGraphicRecording(original.imageUrl, original.sourceText, instruction),
+      await reviseGraphicRecording(
+        original.imageUrl,
+        original.sourceText,
+        instruction,
+        fromAutoGrareco ? autoGrarecoImageSize() : undefined,
+      ),
       `revise meeting=${meetingId}`,
     );
 
@@ -1758,6 +1765,8 @@ router.post('/:id/graphic-recording/:recordingId/revise', grarecoReviseLimiter, 
       revisionInstruction: instruction,
       modelUsed: revised.modelUsed,
       costUsd: revised.costUsd,
+      imageDimensions: revised.imageDimensions,
+      ...(fromAutoGrareco ? { fromAutoGrareco: true } : {}),
     };
 
     const [gr] = await db

@@ -2,6 +2,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
+import type { GrarecoVisualStyle } from './types.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -69,7 +70,7 @@ export function reorderSectionsForGrareco(text: string): string {
 }
 
 export function anonymizeForImageGeneration(text: string): string {
-  const publicOfficeTitles = /(\S{1,6})(大統領|副大統領|首相|総理|大臣|副大臣|長官|副長官|知事|副知事|市長|町長|村長|議長|副議長|委員長|総裁|党首|幹事長|官房長官|書記長|国務長官|国防長官|司令官)/g;
+  const publicOfficeTitles = /(\S{1,6})(大統領|副大統領|首相|総理|大臣|副大臣|長官|副長官|(?<!暗黙|形式)知事|副知事|市長|町長|村長|議長|副議長|委員長|総裁|党首|幹事長|官房長官|書記長|国務長官|国防長官|司令官)/g;
   let result = text;
   const nameMap = new Map<string, string>();
   let counter = 1;
@@ -193,11 +194,9 @@ export function buildGrarecoInput(text: string, options?: GrarecoInputOptions): 
   return anonymizeForImageGeneration(inputData);
 }
 
-export function buildGrarecoPrompt(inputData: string, refImageCount: number): string {
-  const hasRefImages = refImageCount > 0;
-
+export function buildStyleSection(refImageCount: number): string {
   const refImageNames = Array.from({ length: refImageCount }, (_, i) => `image_${i}.png`);
-  const styleSection = hasRefImages
+  return refImageCount > 0
     ? `**参照スタイル:**
 添付された画像 ${refImageNames.map((n: string) => `\`${n}\``).join('、')} のスタイルを完全に模倣してください。
 * **タッチ:** 温かみのある手書きの線、色鉛筆やマーカーで着色したような質感。デジタルでありながらアナログ感のある仕上げ。
@@ -209,6 +208,10 @@ export function buildGrarecoPrompt(inputData: string, refImageCount: number): st
 * **雰囲気:** 親しみやすく、ポジティブで、少しコミカルなイラスト（人物、ロボット、アイコン）。
 * **構成要素:** フキダシ、矢印、囲み枠、強調マーク（！、二重丸）、番号付きリスト、フローチャート。
 * **色使い:** 明るいパステルカラーを基調に、重要な部分は赤やオレンジで強調。背景は白またはクリーム色。`;
+}
+
+export function buildGrarecoPrompt(inputData: string, refImageCount: number): string {
+  const styleSection = buildStyleSection(refImageCount);
 
   const hasParticipants = inputData.includes('【参加者情報');
   const characterInstruction = hasParticipants
@@ -230,7 +233,7 @@ ${styleSection}
 
 1. **全体の構造とレイアウト:**
 * **タイトル:** 最上部に、内容を端的に表す大きくキャッチーな手書きタイトルを配置してください。（例：「新商品の企画会議 3つの論点」「社内イベント準備の進め方」）
-* **セクション分割:** 情報を論理的な塊（章やステップ）に分割し、それぞれに番号（1, 2, 3...）とサブタイトルを付けてください。${hasRefImages ? '参照画像のように、' : ''}画面全体を使って情報を配置し、視線の流れ（左から右、上から下、または中央から放射状）を作ってください。
+* **セクション分割:** 情報を論理的な塊（章やステップ）に分割し、それぞれに番号（1, 2, 3...）とサブタイトルを付けてください。${refImageCount > 0 ? '参照画像のように、' : ''}画面全体を使って情報を配置し、視線の流れ（左から右、上から下、または中央から放射状）を作ってください。
 * **まとめエリア:** 最後に必ず「まとめ」や「重要なポイント」「アクションアイテム」のセクションを設け、核心となるメッセージを強調してください。
 
 2. **ビジュアル表現と情報デザイン:**
@@ -257,6 +260,59 @@ ${characterLabelRule}
 **入力データ:**
 
 ${inputData}`;
+}
+
+const VISUAL_STYLE_LAYOUT: Partial<Record<GrarecoVisualStyle, string>> = {
+  tree: '中心の問いから枝分かれするツリーの形に、各枠を配置してください。',
+  fishbone: '魚の骨の形（原因の整理図）に、各枠を大骨として配置してください。',
+  '2x2': '縦軸と横軸のある 2×2 のマス目に、各枠を配置してください。',
+  blank_quadrant: '4 つに区切った図に、話された領域と、まだ触れていない領域を分けて配置してください。',
+};
+
+export function buildAutoGrarecoPrompt(
+  draftText: string,
+  refImageCount: number,
+  visualStyle?: GrarecoVisualStyle,
+): string {
+  const layout = visualStyle ? VISUAL_STYLE_LAYOUT[visualStyle] : undefined;
+  const hasHighlights = draftText.includes('【ハイライト】');
+  const closing = hasHighlights
+    ? '* **ハイライト:** 【ハイライト】の各行は、最後に 1 つの枠へまとめ、［決定］［問い］［リスク］［気付き］の札を付けて並べてください。これがまとめの役割をします。これとは別に「まとめ」「重要ポイント」などの枠を作らないでください。'
+    : '* **まとめの枠は作らない:** 入力データの枠だけを描き、「まとめ」「重要ポイント」などの枠を足さないでください。';
+
+  return `**役割設定:**
+
+あなたは、会議や講義の内容を手書き風のグラフィックレコーディング（グラレコ）に描くプロのイラストレーター兼情報デザイナーです。
+
+${buildStyleSection(refImageCount)}
+
+**タスク指示:**
+下の「入力データ」は、直前の話をすでに整理し終えた原稿です。内容を選び直したり要約し直したりせず、原稿の文字が読める一枚のグラフィックレコーディングに仕上げてください。
+
+1. **文字（最優先）:**
+* 入力データの枠と「・」の行は、すべて描いてください。省く・1 つに合わせる・別の枠へ移すことはしないでください。
+* 「・」の行は、書かれている言葉のまま写してください。固有名詞・数字・主語・「なぜ」「どうなった」を落とさないでください。
+* 同じ内容を 2 か所に書かないでください。
+* 漢字の形が崩れない大きさで書いてください。場所が足りないときは、文字ではなく絵を小さくするか減らしてください。
+* 日付・時刻・曜日は、書かれている文字のとおりに写してください。足したり、変えたり、推測で書いたりしないでください。「【日付要確認】」の印は省かずに書いてください。
+* 入力データと同じ言語で書いてください。
+* 入力データに無い説明・感想・評価・提案・掛け声・呼びかけを書き足さないでください。
+
+2. **構成:**
+* 【タイトル】を最上部に大きく、【副題】があればその下に置いてください。「【タイトル】」「【副題】」という文字は描かないでください。
+* 枠には 1 から順に番号を付け、左上から右下へ、番号の順に読める並びにしてください。${layout ? `\n* ${layout}` : ''}
+* 枠の広さは、文字の量に合わせてください。
+${closing}
+
+3. **絵:**
+* 絵は、枠ごとに内容を表すものを 1 つまでにしてください。手順・因果・比較は、矢印や対比の図で示してください。
+* 絵の中（看板・画面・本・吹き出しなど）には文字を書かないでください。
+* 重要な言葉は、太字・色文字・下線で目立たせてください。
+* 人物に人名を考えて書き添えないでください。年齢・性別・肩書などもラベルとして書かないでください。
+
+**入力データ:**
+
+${draftText}`;
 }
 
 export function buildRevisePrompt(originalText: string, revisionInstruction: string): string {
@@ -287,4 +343,5 @@ export const __test__ = {
   anonymizeForImageGeneration,
   buildGrarecoInput,
   buildGrarecoPrompt,
+  buildAutoGrarecoPrompt,
 };

@@ -1,7 +1,7 @@
 import { analyzeWithClaude, analyzeWithClaudeJson } from '../anthropicService.js';
 import { DEFAULT_LIGHT_MODEL } from '../llm/lightModel.js';
 
-export const DRAFT_ANSWER_MAX_TOKENS = 2048;
+export const DRAFT_ANSWER_MAX_TOKENS = 4096;
 const DRAFT_TEMPERATURE = 0.4;
 const DRAFT_FEATURE = 'anthropic:grareco.autoDraft';
 
